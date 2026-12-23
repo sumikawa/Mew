@@ -26,7 +26,7 @@ This is used in `mew-input-complete'.")
 
 (defvar mew-input-exit-minibuffer-function nil
   "A function to be called when RET is typed in minibuffer.
-This function are used to check validity of `case' and sort key.")
+This function is used to check validity of `case' and sort key.")
 
 (defun mew-input-exit-minibuffer ()
   "Ensure the input meets a condition."
@@ -527,7 +527,7 @@ it is deleted automatically."
       (car (mew-input-folder-check (list ret))))))
 
 (defun mew-input-folders (case:folder)
-  "Input a folder from the minibuffer."
+  "Input folders from the minibuffer."
   (mew-input-clear)
   (mew-input-folder-clean-up)
   (let* ((init (mew-canonicalize-case-folder case:folder))
@@ -740,14 +740,16 @@ it is deleted automatically."
 (defun mew-range-update (folder)
   (when (get-buffer folder)
     (with-current-buffer folder
-      (goto-char (point-max))
-      (if (bobp)
-	  mew-range-all ;; buffer is empty.
-	(forward-line -1)
-	(mew-summary-goto-message)
-	(concat (number-to-string
-		 (1+ (string-to-number (mew-summary-message-number))))
-		"-")))))
+      ;; Summary mode may be the current buffer: keep its cursor.
+      (save-excursion
+	(goto-char (point-max))
+	(if (bobp)
+	    mew-range-all ;; buffer is empty.
+	  (forward-line -1)
+	  (mew-summary-goto-message)
+	  (concat (number-to-string
+		   (1+ (string-to-number (mew-summary-message-number))))
+		  "-"))))))
 
 (defun mew-input-range (folder askp)
   (let* ((default (or (car (mew-folder-spec folder mew-range-list

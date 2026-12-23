@@ -1,3 +1,5 @@
+<p><img src="image/mew-cat.svg" width="160" alt="Mew logo"></p>
+
 # Mew (Messaging in the Emacs World)
 
 Mew is a mail-reader on Emacs, which is free to use and whose source code is open.
@@ -8,9 +10,9 @@ Users need to configure their e-mail addresses and e-mail servers but such infor
 
 ## Information
 
-- Home page: [http://www.mew.org/](http://www.mew.org/)
+- Home page: [https://www.mew.org/](https://www.mew.org/)
 
-- Installation: The github version is available via [MELPA](http://melpa.milkbox.net/) and the latest stable release is available via [MELPA Stable](http://melpa-stable.milkbox.net).
+- Installation: The github version is available via [MELPA](https://melpa.org/) and the latest stable release is available via [MELPA Stable](https://stable.melpa.org/).
 
 - Installation by hand: [INSTALL.md](INSTALL.md)
 

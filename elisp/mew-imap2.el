@@ -177,12 +177,20 @@
       (mew-imap2-set-status pnm "logout")
       (mew-imap2-command-logout pro pnm))))
 
+(defun mew-imap2-append-date-time ()
+  "The date-time argument of APPEND from Date: of this message, or \"\"."
+  (let* ((date (mew-header-get-value mew-date:))
+	 (dtime (and date (mew-time-rfc-to-imap date))))
+    (if dtime (format " \"%s\"" dtime) "")))
+
 (defun mew-imap2-command-append (pro pnm)
   (let ((mailbox (mew-imap2-get-mailbox pnm))
 	(cnt (mew-imap2-get-cnt pnm))
 	(ttl (mew-imap2-get-ttl pnm))
 	(mbx (mew-imap2-get-mailbox pnm))
 	(literal+ (mew-imap2-get-literal+ pnm))
+	;; INTERNALDATE: otherwise the server takes the time of the copy.
+	(dtime (mew-imap2-append-date-time))
 	bytes)
     (setq cnt (1+ cnt))
     (mew-imap2-set-cnt pnm cnt)
@@ -196,9 +204,9 @@
     (set-buffer-modified-p nil)
     (if (not literal+)
 	(mew-imap2-process-send-string
-	 pro pnm "APPEND \"%s\" {%d}" mailbox bytes)
+	 pro pnm "APPEND \"%s\"%s {%d}" mailbox dtime bytes)
       (mew-imap2-process-send-string
-       pro pnm "APPEND \"%s\" {%d+}" mailbox bytes)
+       pro pnm "APPEND \"%s\"%s {%d+}" mailbox dtime bytes)
       (mew-imap2-set-status pnm "post-append")
       (mew-imap2-command-post-append pro pnm))))
 
@@ -291,15 +299,19 @@
   (let* ((user (mew-imap2-get-user pnm))
 	 (tag (mew-imap2-passtag pnm))
          (auth-string (mew-xoauth2-auth-string user tag (mew-imap2-get-case pnm))))
-    (if (mew-imap2-get-sasl-ir pnm)
-	(progn
-	  (mew-imap2-process-send-string pro pnm (format "AUTHENTICATE XOAUTH2 %s" auth-string))
-	  (mew-imap2-set-status pnm "auth-xoauth2"))
-      ;; Without SASL-IR (RFC 4959), the token waits for a continuation.
-      ;; It is obtained first so that the server does not wait for the browser.
+    (cond
+     ((null auth-string)
+      (mew-imap2-set-error pnm mew-xoauth2-no-token)
+      (mew-imap2-command-logout2 pro pnm))
+     ((mew-imap2-get-sasl-ir pnm)
+      (mew-imap2-process-send-string pro pnm (format "AUTHENTICATE XOAUTH2 %s" auth-string))
+      (mew-imap2-set-status pnm "auth-xoauth2"))
+     ;; Without SASL-IR (RFC 4959), the token waits for a continuation.
+     ;; It is obtained first so that the server does not wait for the browser.
+     (t
       (mew-imap2-set-xoauth2 pnm auth-string)
       (mew-imap2-process-send-string pro pnm "AUTHENTICATE XOAUTH2")
-      (mew-imap2-set-status pnm "xoauth2"))))
+      (mew-imap2-set-status pnm "xoauth2")))))
 
 (defun mew-imap2-command-token-xoauth2 (pro pnm)
   (let ((auth-string (mew-imap2-get-xoauth2 pnm)))
@@ -498,8 +510,8 @@
 
 (defun mew-summary-from-local-to-imap ()
   "Copy messages in local folders under specified folder prefix
-to a IMAP server decided by specified case. This may take very long
-time (even several days) if there are many local messages."
+to an IMAP server determined by the specified case. This may take
+a very long time (even several days) if there are many local messages."
   (interactive)
   (let* ((prefix (mew-input-local-folder mew-folder-local))
 	 (case (mew-input-case mew-case-default "IMAP"))

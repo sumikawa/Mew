@@ -170,6 +170,61 @@ the local variables below alone."
 ;;; mew-func.el: Date:
 ;;;
 
+(ert-deftest mew-test-time-rfc-to-imap ()
+  "Date: becomes the date-time of IMAP APPEND only if it is valid."
+  (should (equal (mew-time-rfc-to-imap "Wed, 26 Jul 2000 21:18:35 +0900 (JST)")
+                 "26-Jul-2000 21:18:35 +0900"))
+  ;; two-digit year and a zone name of RFC 822
+  (should (equal (mew-time-rfc-to-imap "5 Jan 98 03:04:05 EST")
+                 "05-Jan-1998 03:04:05 -0500"))
+  ;; no seconds, and a negative zone with minutes
+  (should (equal (mew-time-rfc-to-imap "Tue, 1 Apr 2025 10:00 -0130")
+                 "01-Apr-2025 10:00:00 -0130"))
+  ;; no date, an impossible date, an unknown month or zone
+  (dolist (bad '("garbage"
+                 "Mon, 31 Feb 2025 10:00:00 +0000"
+                 "1 Foo 2025 10:00:00 +0000"
+                 "Tue, 1 Apr 2025 10:00:00 JST"
+                 "Tue, 1 Apr 2025 10:00:00"))
+    (should-not (mew-time-rfc-to-imap bad))))
+
+(defun mew-test-imap2-append (message literal+)
+  "Return the APPEND command sent for MESSAGE."
+  (mew-regex-setup) ;; mew-eoh
+  (let* ((pro (make-pipe-process :name "mew-imap2-info-test" :noquery t))
+         (pnm (process-name pro))
+         (sent nil))
+    (unwind-protect
+        (with-temp-buffer
+          (insert message)
+          (cl-letf (((symbol-function 'mew-imap2-process-send-string)
+                     (lambda (_pro _pnm fmt &rest args)
+                       (setq sent (apply #'format fmt args))))
+                    ((symbol-function 'mew-imap2-command-post-append) #'ignore)
+                    ((symbol-function 'message) #'ignore))
+            (mew-info-clean-up pnm)
+            (mew-imap2-set-mailbox pnm "INBOX")
+            (mew-imap2-set-cnt pnm 0)
+            (mew-imap2-set-ttl pnm 1)
+            (mew-imap2-set-literal+ pnm literal+)
+            (mew-imap2-command-append pro pnm)
+            sent))
+      (delete-process pro)
+      (mew-info-clean-up pnm))))
+
+(ert-deftest mew-test-imap2-append-date-time ()
+  "APPEND carries Date: so that the server keeps it as INTERNALDATE."
+  (let ((msg "From: a@example.org\nDate: Wed, 26 Jul 2000 21:18:35 +0900\n\nbody\n"))
+    (should (string-match "\\`APPEND \"INBOX\" \"26-Jul-2000 21:18:35 \\+0900\" {[0-9]+}\\'"
+                          (mew-test-imap2-append msg nil)))
+    (should (string-match "\\`APPEND \"INBOX\" \"26-Jul-2000 21:18:35 \\+0900\" {[0-9]+\\+}\\'"
+                          (mew-test-imap2-append msg t))))
+  ;; Without a usable Date:, APPEND is as before.
+  (dolist (msg '("From: a@example.org\n\nbody\n"
+                 "From: a@example.org\nDate: someday\n\nbody\n"))
+    (should (string-match "\\`APPEND \"INBOX\" {[0-9]+}\\'"
+                          (mew-test-imap2-append msg nil)))))
+
 (ert-deftest mew-test-time-rfc-to-sortkey ()
   ;; The sort key is in the local zone, so it cannot be compared with a
   ;; literal.  What matters is that the same instant gives the same key
@@ -590,8 +645,9 @@ should be encoded as format=flowed."
 Summary mode and the cache are stubbed because only the dispatch is
 of interest here, and `mew-unzip-file' is stubbed so that neither a
 zip file nor the \"unzip\" command is needed.  Return a cons of the
-file name handed to `mew-unzip-file', which is `none' if it was not
-called at all, and the message shown to the user."
+file name handed to `mew-unzip-file' (or `(gunzip FILE)' for
+`mew-gunzip-file'), which is `none' if neither was called, and the
+message shown to the user.  The current buffer stands for the cache."
   (let ((stx (vector 'single 1 10 nil (list ct) nil nil nil cdp))
         (called 'none)
         (msg nil))
@@ -606,6 +662,9 @@ called at all, and the message shown to the user."
               ((symbol-function 'mew-syntax-get-entry) (lambda (&rest _) stx))
               ((symbol-function 'mew-unzip-file)
                (lambda (_buf _beg _end _dir file) (setq called file) nil))
+              ((symbol-function 'mew-gunzip-file)
+               (lambda (_buf _beg _end _dir file)
+                 (setq called (list 'gunzip file)) nil))
               ((symbol-function 'message)
                (lambda (fmt &rest args) (setq msg (apply #'format fmt args)) nil)))
       (mew-summary-unzip))
@@ -626,7 +685,53 @@ called at all, and the message shown to the user."
                  '(none . "Cannot unzip")))
   ;; Without a file name there is nowhere to write the zip.
   (should (equal (mew-test-unzip-dispatch "application/zip" nil)
-                 '(none . "No file name to unzip"))))
+                 '(none . "No file name to unzip")))
+  ;; Gzip parts are decompressed in Emacs, not by unzip.
+  (should (equal (car (mew-test-unzip-dispatch
+                       "application/gzip" '(("filename" "a.xml.gz"))))
+                 '(gunzip "a.xml.gz")))
+  (should (equal (car (mew-test-unzip-dispatch
+                       "application/x-gzip" '(("filename" "a.xml.gz"))))
+                 '(gunzip "a.xml.gz")))
+  ;; Application/Octet-Stream is told by the magic number.
+  (with-temp-buffer
+    (insert "\x1f\x8b\x08\x00")
+    (should (equal (car (mew-test-unzip-dispatch
+                         "application/octet-stream" '(("filename" "a.gz"))))
+                   '(gunzip "a.gz")))))
+
+(ert-deftest mew-test-gunzip-file-name ()
+  "The name of a decompressed file drops \".gz\"."
+  (should (equal (mew-gunzip-file-name "report.xml.gz") "report.xml"))
+  (should (equal (mew-gunzip-file-name "REPORT.XML.GZ") "REPORT.XML"))
+  (should (equal (mew-gunzip-file-name "a.tgz") "a.tar"))
+  (should (equal (mew-gunzip-file-name "a.bin") "a.bin"))
+  (should (equal (mew-gunzip-file-name ".gz") ".gz")))
+
+(ert-deftest mew-test-gunzip-file ()
+  "Gzip data in a part is decompressed into the directory."
+  (skip-unless (and (fboundp 'zlib-available-p)
+                    (fboundp 'zlib-decompress-region)
+                    (zlib-available-p)))
+  (let ((dir (make-temp-file "mew-test" t)))
+    (unwind-protect
+        (with-temp-buffer
+          ;; "hello\n" made by "gzip -n"
+          (insert "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xcb\x48\xcd"
+                  "\xc9\xc9\xe7\x02\x00\x20\x30\x3a\x36\x06\x00\x00\x00")
+          (let ((path (mew-gunzip-file (current-buffer) (point-min) (point-max)
+                                       dir "a.txt.gz")))
+            (should (equal path (expand-file-name "a.txt" dir)))
+            (should (equal (with-temp-buffer
+                             (insert-file-contents-literally path)
+                             (buffer-string))
+                           "hello\n")))
+          ;; Not gzip
+          (erase-buffer)
+          (insert "hello")
+          (should-not (mew-gunzip-file (current-buffer) (point-min) (point-max)
+                                       dir "b.gz")))
+      (delete-directory dir 'recursive))))
 
 (ert-deftest mew-test-unzip-extracted-file ()
   "The file name is taken from the last line unzip printed.
@@ -1373,6 +1478,81 @@ Use mew-imap2 if IMAP2.  Return the sent lines in order."
       (delete-process pro)
       (kill-buffer buf))))
 
+(defun mew-test-xoauth2-no-token (proto)
+  "Run the XOAUTH2 command of PROTO without a token.
+Return a cons of the sent lines and the error or message recorded."
+  (let* ((p (format "mew-%s-" proto))
+         (fn (lambda (name) (intern (concat p name))))
+         (pro (make-pipe-process :name (concat p "info-test") :noquery t))
+         (pnm (process-name pro))
+         (sent nil)
+         (msg nil))
+    (unwind-protect
+        (cl-letf (((symbol-function (funcall fn "process-send-string"))
+                   (lambda (_pro &rest args)
+                     ;; IMAP ones take PNM before the format
+                     (let ((args (if (member proto '("imap" "imap2")) (cdr args) args)))
+                       (setq sent (cons (apply #'format args) sent)))))
+                  ((symbol-function 'mew-xoauth2-auth-string) #'ignore)
+                  ((symbol-function 'mew-pop-message)
+                   (lambda (_pnm fmt &rest args)
+                     (setq msg (apply #'format fmt args)))))
+          (mew-info-clean-up pnm)
+          (funcall (funcall fn "command-auth-xoauth2") pro pnm)
+          (cons (nreverse sent)
+                (or msg (and (fboundp (funcall fn "get-error"))
+                             (funcall (funcall fn "get-error") pnm)))))
+      (delete-process pro)
+      (mew-info-clean-up pnm))))
+
+(ert-deftest mew-test-xoauth2-no-token ()
+  "Without a token, nothing but the end of the session is sent.
+The literal \"nil\" used to go to the server as the token."
+  (dolist (proto '("imap" "imap2" "pop" "smtp"))
+    (let ((ret (mew-test-xoauth2-no-token proto)))
+      (should (equal (car ret)
+                     (if (member proto '("imap" "imap2")) '("LOGOUT") '("QUIT"))))
+      (should (equal (cdr ret) mew-xoauth2-no-token)))))
+
+(ert-deftest mew-test-oauth2-wait-quit-in-filter ()
+  "C-g stops waiting for the browser even inside a process filter,
+which runs with `inhibit-quit'."
+  (let ((port (mew-test-free-port))
+        (mew-oauth2-auth-timeout 60)
+        (res 'still-waiting))
+    (cl-letf (((symbol-function 'browse-url) #'ignore)
+              ((symbol-function 'message) #'ignore))
+      (let ((ctl-g (run-at-time 0.2 nil (lambda () (setq quit-flag t))))
+            (give-up (run-at-time 3 nil (lambda ()
+                                          (setq quit-flag nil)
+                                          (throw 'mew-test-give-up nil)))))
+        (unwind-protect
+            (catch 'mew-test-give-up
+              (let ((inhibit-quit t))
+                (setq res (mew-oauth2-get-auth-code
+                           "https://example.org/auth" "id" "scope"
+                           "http://localhost" "challenge" port))))
+          (cancel-timer ctl-g)
+          (cancel-timer give-up)
+          (setq quit-flag nil))))
+    (should (equal res ""))
+    (should-not (process-status (mew-oauth2-redirect-handler-name port)))))
+
+(ert-deftest mew-test-oauth2-wait-timeout ()
+  "A browser which never answers does not keep Mew waiting forever."
+  (let ((port (mew-test-free-port))
+        (mew-oauth2-auth-timeout 0.3)
+        (msg nil))
+    (cl-letf (((symbol-function 'browse-url) #'ignore)
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq msg (apply #'format fmt args)))))
+      (should (equal (mew-oauth2-get-auth-code
+                      "https://example.org/auth" "id" "scope"
+                      "http://localhost" "challenge" port)
+                     ""))
+      (should (string-match "no answer" msg))
+      (should-not (process-status (mew-oauth2-redirect-handler-name port))))))
+
 (ert-deftest mew-test-imap-xoauth2-sasl-ir ()
   "The token goes with AUTHENTICATE only if the server has SASL-IR."
   (dolist (imap2 '(nil t))
@@ -1931,6 +2111,109 @@ arrives.  Anything else has to be a whole address."
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;
+;;; Choosing a case
+;;;
+
+(defmacro mew-test-with-cases (&rest body)
+  "Run BODY with cases \"default\", \"a\", \"b\" and \"b2\", where
+\"b\" and \"b2\" share an address."
+  `(let ((mew-config-alist '(("default" ("user" "me") ("mail-domain" "d.example.org"))
+                             ("a" ("user" "me") ("mail-domain" "a.example.org"))
+                             ("b" ("user" "me") ("mail-domain" "b.example.com"))
+                             ("b2" ("user" "me") ("mail-domain" "b.example.com"))))
+         (mew-config-cases nil)
+         (mew-config-cases2 nil)
+         (mew-inbox-folders nil)
+         (mew-queue-folders nil)
+         (mew-postq-folders nil)
+         (mew-mail-address-list nil)
+         (mew-mail-domain-list nil)
+         (mew-from-list nil))
+     (mew-config-setup)
+     (mew-regex-setup)
+     ,@body))
+
+(ert-deftest mew-test-case-by-from ()
+  "From: finds the case with the same address."
+  (mew-test-with-cases
+   (should (equal (mew-case-by-from "Me <ME@A.example.org>") "a"))
+   (should (equal (mew-case-by-from "me@b.example.com") "b"))
+   ;; the current case is kept when it has the address too
+   (should (equal (mew-case-by-from "me@b.example.com" "b2") "b2"))
+   (should (equal (mew-case-by-from "me@b.example.com" "default,b2") "default,b2"))
+   (should (equal (mew-case-by-from "me@b.example.com" "a") "b"))
+   (should-not (mew-case-by-from "someone@example.net"))
+   (should-not (mew-case-by-from nil))))
+
+(defun mew-test-case-at-sending (case header)
+  (with-temp-buffer
+    (insert header "\n\nbody\n")
+    (mew-draft-case-at-sending case)))
+
+(ert-deftest mew-test-case-at-sending ()
+  "A From: changed by hand decides the case, and wins over the guess
+when composed.  Otherwise the guess works as before."
+  (mew-test-with-cases
+   (let ((mew-case-guess-alist '(("To:" ("@b\\.example\\.com" . "b"))))
+         (mew-case-guess-when-composed t)
+         (mew-case-guess-addition nil))
+     (let ((mew-case-guess-by-from t))
+       ;; From: of "a" in a draft of "default"
+       (should (equal (mew-test-case-at-sending
+                       "default" "From: me@a.example.org\nTo: x@b.example.com")
+                      "a"))
+       ;; From: as the case put it: the guess is used
+       (should (equal (mew-test-case-at-sending
+                       "default" "From: me@d.example.org\nTo: x@b.example.com")
+                      "b"))
+       ;; an address of no case
+       (should (equal (mew-test-case-at-sending
+                       "default" "From: x@example.net\nTo: y@example.net")
+                      "default")))
+     (let ((mew-case-guess-by-from nil))
+       (should (equal (mew-test-case-at-sending
+                       "default" "From: me@a.example.org\nTo: x@b.example.com")
+                      "b"))))))
+
+(ert-deftest mew-test-case-guess-first-match ()
+  "Only the first matched case is used if asked."
+  (mew-test-with-cases
+   (let ((mew-case-guess-alist '(("To:" ("@a\\.example\\.org" . "a")
+                                       ("@b\\.example\\.com" . "b"))))
+         (header "To: x@b.example.com, y@a.example.org\n\n"))
+     (with-temp-buffer
+       (insert header)
+       (let ((mew-case-guess-first-match nil))
+         (should (equal (mew-draft-get-case-by-guess) "a,b")))
+       (let ((mew-case-guess-first-match t))
+         (should (equal (mew-draft-get-case-by-guess) "a")))))))
+
+(ert-deftest mew-test-set-case-by-from-keeps-point ()
+  "Cycling From: keeps point at its end and the header keymap (#383)."
+  (mew-test-with-cases
+   (with-temp-buffer
+     (setq major-mode 'mew-draft-mode)
+     (let ((inhibit-read-only t))
+       (insert "To: x@example.net\nFrom: me@a.example.org\nSubject: s\n")
+       (let ((sep (point)))
+         (insert mew-header-separator "\n")
+         (put-text-property sep (point) 'read-only t))
+       (insert "body\n"))
+     (mew-draft-header-keymap)
+     (goto-char (point-min))
+     (search-forward "a.example.org")
+     ;; highlighting the header deletes its overlays
+     (let ((mew-case-guess-by-from t)
+           (mew-use-highlight-header t))
+       (mew-draft-set-case-by-from))
+     (should (equal (mew-tinfo-get-case) "a"))
+     (should (looking-at "\nSubject:"))
+     (let ((map (mew-tinfo-get-header-keymap)))
+       (should (overlay-buffer map))
+       (should (eq (overlay-get map 'local-map) mew-draft-header-map))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;
 ;;; mew-draft.el: a read-only body
 ;;;
 
@@ -2049,6 +2332,40 @@ apart by whether GnuPG says it considered a key at all."
 		   (concat mew-pgp-result-seckey-nousable ": noselfsig@example.org")))
     ;; GnuPG 1 says nothing of this sort, so the old path keeps its say
     (should-not (check "gpg: skipped \"a@example.org\": secret key not available\n"))))
+
+(ert-deftest mew-test-pgp-sign-check-loopback-refused ()
+  "An agent told no-allow-loopback-pinentry makes GnuPG say the key is
+missing.  Mew points at the real cause instead."
+  (let ((out (concat "gpg: keydb_search failed: Not supported\n"
+                     "[GNUPG:] INV_SGNR 0 me@example.org\n"
+                     "[GNUPG:] FAILURE sign 67108924\n"))
+        (old "gpg: setting pinentry mode 'loopback' failed: Not supported\n"))
+    (cl-flet ((check (status)
+                (with-temp-buffer
+                  (insert status)
+                  (mew-pgp-sign-check-status))))
+      (let ((mew-pgp-ver mew-pgp-verg2))
+        (let ((mew-use-pgp-loopback-pinentry t))
+          (should (equal (check out) mew-pgp-result-loopback))
+          (should (equal (check old) mew-pgp-result-loopback)))
+        ;; without loopback, it is not the cause
+        (let ((mew-use-pgp-loopback-pinentry nil))
+          (should (equal (check out)
+                         (concat mew-pgp-result-seckey ": me@example.org"))))))))
+
+(ert-deftest mew-test-passwd-loopback-option ()
+  "The password file follows `mew-use-pgp-loopback-pinentry' too, so
+that an agent refusing loopback can still ask through mew-pinentry."
+  (let ((mew-passwd-agent-hack t))
+    (let ((mew-use-pgp-loopback-pinentry t))
+      (should (equal (mew-passwd-adjust-args '("-d"))
+                     '("--pinentry-mode" "loopback" "-d"))))
+    (let ((mew-use-pgp-loopback-pinentry nil))
+      (should (equal (mew-passwd-adjust-args '("-d")) '("-d")))))
+  ;; GnuPG 1 and 2.0 never get the option
+  (let ((mew-passwd-agent-hack nil)
+        (mew-use-pgp-loopback-pinentry t))
+    (should (equal (mew-passwd-adjust-args '("-d")) '("-d")))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;
@@ -2442,6 +2759,357 @@ gpgsm: invalid certification chain: No agent running
 	      (propertize "  " 'display img)))
     (mew-delete-images)
     (should (equal (buffer-string) "From: kazu\nx\n"))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;
+;;; mew-imap.el: marks from FLAGS
+;;;
+
+(defun mew-test-imap-summary (lines)
+  "Insert summary LINES, each of which is (MARK MSG), in this order."
+  (dolist (line lines)
+    (insert (format "%c 11/27 kazu   subject\r  %s <id> <par> %s 100\n"
+		    (nth 0 line) (nth 1 line) (nth 1 line)))))
+
+(defun mew-test-imap-marks ()
+  "Return the marks of the summary lines in order."
+  (save-excursion
+    (goto-char (point-min))
+    (let (ret)
+      (while (not (eobp))
+	(setq ret (cons (char-after) ret))
+	(forward-line))
+      (nreverse ret))))
+
+(ert-deftest mew-test-imap-mark-recover ()
+  "Each message listed in MDB gets its mark, whatever the order."
+  (with-temp-buffer
+    ;; The summary may be sorted otherwise than in the UID order of MDB.
+    (mew-test-imap-summary
+     `((,mew-mark-unread "30") (,mew-mark-unread "20") (,mew-mark-unread "10")))
+    (mew-imap-mark-recover
+     `(("10" ,mew-mark-read) ("20" ,mew-mark-review) ("30" ,mew-mark-read)))
+    (should (equal (mew-test-imap-marks)
+		   (list mew-mark-read mew-mark-review mew-mark-read)))))
+
+(ert-deftest mew-test-imap-mark-recover-keep-marks ()
+  "The marks which the user is going to process are kept."
+  (with-temp-buffer
+    (mew-test-imap-summary
+     `((,mew-mark-refile "1") (,mew-mark-delete "2") (,mew-mark-unlink "3")
+       (,mew-mark-unread "4")))
+    (mew-imap-mark-recover
+     (mapcar (lambda (msg) (list msg mew-mark-review)) '("1" "2" "3" "4")))
+    (should (equal (mew-test-imap-marks)
+		   (list mew-mark-refile mew-mark-delete mew-mark-unlink
+			 mew-mark-review)))))
+
+(ert-deftest mew-test-imap-mark-recover-missing ()
+  "Messages which are not in the summary are ignored.
+FLAGS come from the whole mailbox, so most of them can be missing
+after \"last:N\".  A message number must match as a whole."
+  (with-temp-buffer
+    (mew-test-imap-summary `((,mew-mark-unread "12") (,mew-mark-unread "3")))
+    (goto-char (point-max))
+    (let ((opos (point)))
+      (mew-imap-mark-recover
+       `(("1" ,mew-mark-read) ("2" ,mew-mark-read) ("3" ,mew-mark-read)))
+      (should (= (point) opos)))
+    (should (equal (mew-test-imap-marks)
+		   (list mew-mark-unread mew-mark-read)))))
+
+(ert-deftest mew-test-imap-mark-recover-history ()
+  "Recovering marks does not grow the mark history.
+Each new entry is inserted in order by walking the history, which
+made recovering some 100,000 marks take hours.  The caller resets
+the history right after, so it is left as it was."
+  (with-temp-buffer
+    (mew-test-imap-summary `((,mew-mark-unread "1") (,mew-mark-unread "2")))
+    (let ((hist (list (mew-make-mark-hist :msg "9" :mark mew-mark-delete))))
+      (mew-sinfo-set-mark-hist hist)
+      (mew-imap-mark-recover `(("1" ,mew-mark-read) ("2" ,mew-mark-read)))
+      (should (eq (mew-sinfo-get-mark-hist) hist))
+      (should (equal (mew-sinfo-get-mark-hist)
+		     (list (mew-make-mark-hist :msg "9" :mark mew-mark-delete)))))))
+
+(ert-deftest mew-test-imap-mark-clean ()
+  "The marks to clean are replaced, without growing the mark history."
+  (with-temp-buffer
+    (mew-test-imap-summary
+     `((,mew-mark-unread "1") (,mew-mark-review "2") (,mew-mark-refile "3")))
+    (let ((hist (list (mew-make-mark-hist :msg "9" :mark mew-mark-delete)))
+	  (mew-imap-marks-to-clean (list mew-mark-unread mew-mark-review)))
+      (mew-sinfo-set-mark-hist hist)
+      (mew-imap-mark-clean mew-mark-read)
+      (should (eq (mew-sinfo-get-mark-hist) hist)))
+    (should (equal (mew-test-imap-marks)
+		   (list mew-mark-read mew-mark-read mew-mark-refile)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;
+;;; mew-mime.el: HTML for a browser
+;;;
+
+(ert-deftest mew-test-html-csp ()
+  "Scripts are always blocked, and remote content only when asked."
+  (let ((base "default-src 'none'; form-action 'none'; base-uri 'none'"))
+    (should (equal (mew-html-csp nil nil)
+		   (concat base "; style-src 'unsafe-inline'"
+			   "; font-src data:; img-src data:")))
+    (should (equal (mew-html-csp t nil)
+		   (concat base "; style-src 'unsafe-inline'"
+			   "; font-src data:; img-src data: https: http:")))
+    (should (equal (mew-html-csp nil t)
+		   (concat base "; style-src 'unsafe-inline' https:"
+			   "; font-src data: https:; img-src data: https: http:")))))
+
+(ert-deftest mew-test-html-neutralize-tags ()
+  "Every <meta> is disabled however its attributes are written."
+  (dolist (tc '(("<meta http-equiv=\"refresh\" content=\"0;url=x\">"
+		 . "<basefont http-equiv=\"refresh\" content=\"0;url=x\">")
+		;; Character references in the attribute value
+		("<meta http-equiv=\"&#114;efresh\" content=\"0\">"
+		 . "<basefont http-equiv=\"&#114;efresh\" content=\"0\">")
+		;; Case, and "/" ending the tag name
+		("<Meta/HTTP-EQUIV=Refresh content=0>"
+		 . "<basefont/HTTP-EQUIV=Refresh content=0>")
+		("<META\tcharset=x>" . "<basefont\tcharset=x>")
+		("<meta>" . "<basefont>")
+		("a<meta" . "a<basefont")
+		;; Other elements are left alone.
+		("<metadata><metal>" . "<metadata><metal>")
+		("<link rel=preconnect>" . "<link rel=preconnect>")))
+    (with-temp-buffer
+      (insert (car tc))
+      (mew-html-neutralize-tags '("meta"))
+      (should (equal (buffer-string) (cdr tc)))))
+  ;; Several names
+  (with-temp-buffer
+    (insert "<meta x><LINK rel=preconnect href=\"https://a/\"><link/rel=prefetch><linkx>")
+    (mew-html-neutralize-tags '("meta" "link"))
+    (should (equal (buffer-string)
+		   "<basefont x><basefont rel=preconnect href=\"https://a/\"><basefont/rel=prefetch><linkx>"))))
+
+(defun mew-test-html-head (csp)
+  (concat "\n<meta charset=\"utf-8\">\n"
+	  "<meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\n"
+	  "<meta http-equiv=\"Content-Security-Policy\" content=\""
+	  csp "\">\n"))
+
+(ert-deftest mew-test-html-insert-head ()
+  "The head goes after <!DOCTYPE>, so that the quirks mode is not used."
+  (let ((head (mew-test-html-head "X")))
+    (dolist (tc `(("<html>" . ,(concat "\ufeff" head "<html>"))
+		  ("<!DOCTYPE html><html>"
+		   . ,(concat "\ufeff<!DOCTYPE html>" head "<html>"))
+		  ;; An old BOM is not doubled.
+		  ("\ufeff<!doctype html>"
+		   . ,(concat "\ufeff<!doctype html>" head))
+		  ("<?xml version=\"1.0\"?>\n<!-- a\n<!DOCTYPE b> -->\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0//EN\">x"
+		   . ,(concat "\ufeff<?xml version=\"1.0\"?>\n<!-- a\n<!DOCTYPE b> -->\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0//EN\">"
+			      head "x"))
+		  ;; An unterminated comment would hide what follows it.
+		  ("<!-- x" . ,(concat "\ufeff" head "<!-- x"))
+		  ;; A comment ends where a browser ends it, so that what
+		  ;; follows it does not come before the CSP.
+		  ("<!--x--!><img src=x><!-- -->"
+		   . ,(concat "\ufeff<!--x--!>" head "<img src=x><!-- -->"))
+		  ("<!--><img src=x><!-- -->"
+		   . ,(concat "\ufeff<!-->" head "<img src=x><!-- -->"))
+		  ("<!---><img src=x><!-- -->"
+		   . ,(concat "\ufeff<!--->" head "<img src=x><!-- -->"))
+		  ("<!---->x" . ,(concat "\ufeff<!---->" head "x"))
+		  ("<!--a--!--><!DOCTYPE html>x"
+		   . ,(concat "\ufeff<!--a--!--><!DOCTYPE html>" head "x"))))
+      (with-temp-buffer
+	(insert (car tc))
+	(mew-html-insert-head "X")
+	(should (equal (buffer-string) (cdr tc)))))))
+
+(defmacro mew-test-with-html-file (var &rest body)
+  (declare (indent 1))
+  `(let ((,var (make-temp-file "mew-test-html" nil ".html")))
+     (unwind-protect
+	 (progn ,@body)
+       (delete-file ,var))))
+
+(defun mew-test-file-bytes (file)
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(ert-deftest mew-test-html-write-safe-file ()
+  "The decoded HTML is written in UTF-8 with the CSP, and <meta> disabled."
+  (let ((html "<html><head><meta charset=\"iso-2022-jp\"></head><body>日本語</body></html>"))
+    (mew-test-with-html-file file
+      (with-temp-buffer
+	(insert html)
+	(let ((mew-html-blocked-images ".")
+	      (mew-html-ext-allow-remote nil))
+	  (mew-html-write-safe-file (point-min) (point-max) file)))
+      (should (equal (mew-test-file-bytes file)
+		     (encode-coding-string
+		      (concat "\ufeff"
+			      (mew-test-html-head (mew-html-csp nil nil))
+			      "<html><head><basefont charset=\"iso-2022-jp\"></head>"
+			      "<body>日本語</body></html>")
+		      'utf-8))))
+    ;; <link> is kept only when remote content is allowed.
+    (dolist (tc '((nil . "<basefont rel=preconnect>")
+		  (t . "<link rel=preconnect>")))
+      (mew-test-with-html-file file
+	(with-temp-buffer
+	  (insert "<link rel=preconnect>")
+	  (let ((mew-html-blocked-images ".")
+		(mew-html-ext-allow-remote (car tc)))
+	    (mew-html-write-safe-file (point-min) (point-max) file)))
+	(should (string-suffix-p
+		 (cdr tc)
+		 (decode-coding-string (mew-test-file-bytes file) 'utf-8)))))
+    ;; The variables choose the CSP.  Any regexp blocks all images.
+    (dolist (tc '((nil nil . (t nil)) ("." t . (nil t))
+		  ("example\\.com" nil . (nil nil))))
+      (mew-test-with-html-file file
+	(with-temp-buffer
+	  (insert "x")
+	  (let ((mew-html-blocked-images (nth 0 tc))
+		(mew-html-ext-allow-remote (nth 1 tc)))
+	    (mew-html-write-safe-file (point-min) (point-max) file)))
+	(should (string-match-p
+		 (regexp-quote (apply #'mew-html-csp (nthcdr 2 tc)))
+		 (decode-coding-string (mew-test-file-bytes file) 'utf-8)))))))
+
+(defun mew-test-html-ext (sanitize xwidget)
+  "Run `mew-mime-text/html-ext' and return (HOW FILE BYTES)."
+  ;; Defined in mew-unix.el and the like, which are not loaded here.
+  (defvar mew-format-html)
+  (defvar mew-prog-text/html-ext)
+  (let ((mew-html-ext-sanitize sanitize)
+	(mew-prog-text/html-ext '("browser" ("%s") t))
+	(mew-format-html "%s.html")
+	(base (make-temp-file "mew-test-base" t))
+	how file bytes)
+    (unwind-protect
+	(cl-letf (((symbol-function 'mew-make-temp-name)
+		   (lambda (&optional _) (expand-file-name "t" base)))
+		  ((symbol-function 'mew-html-xwidget-p)
+		   (lambda () xwidget))
+		  ((symbol-function 'mew-html-xwidget-open)
+		   (lambda (f) (setq how 'xwidget file f)))
+		  ((symbol-function 'mew-start-process-disp)
+		   (lambda (_name _buf prog &rest args)
+		     (setq how (list prog args) file (car args)))))
+	  (with-temp-buffer
+	    (insert "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-2022-jp\">日本\n")
+	    (mew-mime-text/html-ext (current-buffer) (point-min) (point-max)))
+	  (setq bytes (mew-test-file-bytes file))
+	  (list how file bytes))
+      (delete-directory base t))))
+
+(ert-deftest mew-test-html-ext ()
+  "C-c C-e makes the HTML safe by default, and opens it with xwidget if possible."
+  (let* ((meta " http-equiv=\"Content-Type\" content=\"text/html; charset=iso-2022-jp\">日本\n")
+	 (safe (encode-coding-string (concat "<basefont" meta) 'utf-8))
+	 (raw (encode-coding-string (concat "<meta" meta)
+				    (mew-charset-to-cs "iso-2022-jp"))))
+    (let ((r (mew-test-html-ext t nil)))
+      (should (equal (nth 0 r) (list "browser" (list (nth 1 r)))))
+      (should (equal (file-name-nondirectory (nth 1 r)) "t.html"))
+      (should (string-suffix-p safe (nth 2 r))))
+    (let ((r (mew-test-html-ext t t)))
+      (should (eq (nth 0 r) 'xwidget))
+      (should (string-suffix-p safe (nth 2 r))))
+    ;; If not sanitized, the file is as before, in its own charset.
+    (let ((r (mew-test-html-ext nil nil)))
+      (should (equal (nth 2 r) raw)))
+    (let ((r (mew-test-html-ext nil t)))
+      (should (eq (nth 0 r) 'xwidget))
+      (should (equal (nth 2 r) raw)))))
+
+(ert-deftest mew-test-html-xwidget-p ()
+  "xwidget is not used if the user does not want it."
+  (let ((mew-html-ext-use-xwidget nil))
+    (should-not (mew-html-xwidget-p))))
+
+(ert-deftest mew-test-html-ext-remote-p ()
+  "Only C-u C-u on an HTML part allows remote content."
+  (should (mew-html-ext-remote-p '(16) "Text/Html"))
+  (should (mew-html-ext-remote-p '(16) "text/html"))
+  ;; C-u still asks for a command.
+  (should-not (mew-html-ext-remote-p '(4) "Text/Html"))
+  (should-not (mew-html-ext-remote-p nil "Text/Html"))
+  ;; C-u C-u on other parts is the same as C-u.
+  (should-not (mew-html-ext-remote-p '(16) "Text/Plain"))
+  (should-not (mew-html-ext-remote-p '(16) "Application/Pdf")))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;
+;;; mew-bq.el: specials in decoded names
+;;;
+
+(defun mew-test-decode-from (str)
+  (mew-regex-setup)
+  (with-temp-buffer
+    (insert str)
+    (mew-header-decode-region "From:" (point-min) (point-max))
+    (buffer-string)))
+
+(defun mew-test-encode-addr (str)
+  (with-temp-buffer
+    (mew-header-encode-addr str)
+    (buffer-string)))
+
+(ert-deftest mew-test-decode-quote-phrase ()
+  "A decoded name with specials is quoted, so its comma does not split it."
+  (dolist (tc '(("=?ISO-2022-JP?B?Rmlyc3RuYW1lLCBMYXN0bmFtZQ==?= <u@example.com>"
+		 . "\"Firstname, Lastname\" <u@example.com>")
+		("=?UTF-8?B?5bGx55SwLCDlpKrpg44=?= <u@example.com>, b@example.com"
+		 . "\"山田, 太郎\" <u@example.com>, b@example.com")
+		;; Later encoded-words are still decoded.
+		("=?UTF-8?B?LA==?= x =?UTF-8?B?5bGx55Sw?= <u@example.com>"
+		 . "\",\" x 山田 <u@example.com>")
+		;; " and \ are escaped.
+		("=?UTF-8?Q?a=22b=5Cc=2C?= <u@example.com>"
+		 . "\"a\\\"b\\\\c,\" <u@example.com>")
+		;; Names without specials and comments are left alone.
+		("=?UTF-8?B?5bGx55Sw5aSq6YOO?= <u@example.com>"
+		 . "山田太郎 <u@example.com>")
+		("u@example.com (=?UTF-8?B?5bGx55SwLCDlpKrpg44=?=)"
+		 . "u@example.com (山田, 太郎)")))
+    (let ((dec (mew-test-decode-from (car tc))))
+      (should (equal dec (cdr tc)))
+      (should (equal (mew-addrstr-parse-syntax-list dec ?, t)
+		     (if (string-match "b@" dec)
+			 '("u@example.com" "b@example.com")
+		       '("u@example.com")))))))
+
+(ert-deftest mew-test-encode-quoted-non-ascii ()
+  "A quoted name with non-ASCII characters is sent as encoded-words."
+  (dolist (tc '(("\"山田, 太郎\" <u@example.com>, b@example.com")
+		;; Quotes come back only if needed.
+		("x \"山田\" <u@example.com>" . "x 山田 <u@example.com>")
+		("\"a\\\"b,c\" <u@example.com>")))
+    (let ((enc (mew-test-encode-addr (car tc))))
+      (should-not (string-match "[^\0-\177]" enc))
+      (should (equal (mew-test-decode-from enc) (or (cdr tc) (car tc)))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;;
+;;; mew-minibuf.el: the update range
+;;;
+
+(ert-deftest mew-test-range-update-keeps-point ()
+  "Computing the update range leaves the cursor of Summary mode (#382)."
+  (mew-regex-setup)
+  (let ((buf (get-buffer-create "+mew-test-range")))
+    (unwind-protect
+        (with-current-buffer buf
+          (mew-test-imap-summary '((?\s 1) (?\s 2)))
+          (goto-char (point-max))
+          (should (equal (mew-range-update "+mew-test-range") "3-"))
+          (should (eobp)))
+      (kill-buffer buf))))
 
 (provide 'mew-test)
 

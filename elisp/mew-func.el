@@ -132,14 +132,14 @@ IGNORE-CASE is t, matching is performed by ignoring case."
 	(if (string-match regex x) (throw 'member x))))))
 
 (defun mew-uniq-list (lst)
-  "Destructively uniqfy elements of LST.
+  "Destructively uniquify elements of LST.
 This is O(N^2). So, do not use this function with a large LST."
   (let ((tmp lst))
     (while tmp (setq tmp (setcdr tmp (delete (car tmp) (cdr tmp))))))
   lst)
 
 (defun mew-uniq-alist (alist)
-  "Uniqfy elements of ALIST."
+  "Uniquify elements of ALIST."
   (let ((vec (make-vector 511 0)) ;; hash
 	str ret)
     (dolist (ent alist)
@@ -194,8 +194,8 @@ This is O(N^2). So, do not use this function with a large LST."
 	    (throw 'loop a))))))
 
 (defun mew-assoc-match (key alist nth)
-  "Return list in ALIST that KEY regex is matched to its NTH element.
-Case is ignored. Note that the NTH element is `t',
+  "Return the list in ALIST whose NTH element matches the regex KEY.
+Case is ignored. Note that if the NTH element is `t',
 the list is always selected."
   (let ((case-fold-search t) n)
     (catch 'loop
@@ -207,7 +207,7 @@ the list is always selected."
 
 (defun mew-assoc-match2 (key alist nth)
   "Return list in ALIST whose NTH regex is matched to KEY.
-Case is ignored. Note that the NTH element is `t',
+Case is ignored. Note that if the NTH element is `t',
 the list is always selected."
   (let ((case-fold-search t) n)
     (catch 'loop
@@ -219,8 +219,8 @@ the list is always selected."
 
 (defun mew-assoc-match3 (key alist nth)
   "Return list in ALIST whose NTH regex is matched to KEY.
-Case is ignored. Note that the NTH element is `t',
-the list is always selected. The deference from mew-assoc-match2
+Case is ignored. Note that if the NTH element is `t',
+the list is always selected. The difference from mew-assoc-match2
 is that this returns the position of a selected list in addition
 to the list itself."
   (let ((case-fold-search t) (i 0) n)
@@ -263,7 +263,7 @@ in the context of FUNC."
 ;;;
 
 (defun mew-get-next (LIST MEM)
-  "Return of a member in LIST which is the next member of MEM."
+  "Return the member of LIST that follows MEM."
   (let (frst next crnt)
     (setq frst (car LIST))
     (setq LIST (cdr LIST))
@@ -329,8 +329,9 @@ in the context of FUNC."
 
 (defun mew-chars-to-string (chars)
   "Make a string of CHARS as `aset' into a unibyte string did.
-Characters below 256 are bytes unless some other is not.  Emacs 31
-signals an error for `aset' of a character which is not a byte."
+Characters below 256 are bytes unless another character is 256 or
+above.  Emacs 31 signals an error for `aset' of a character which
+is not a byte."
   (if (memq t (mapcar (lambda (c) (>= c 256)) chars))
       (apply #'string (mapcar (lambda (c)
 				(if (and (>= c 128) (< c 256))
@@ -340,11 +341,11 @@ signals an error for `aset' of a character which is not a byte."
     (apply #'unibyte-string chars)))
 
 (defun mew-replace-character (string from to)
-  "Replace characters equal to FROM to TO in STRING."
+  "Replace characters equal to FROM with TO in STRING."
   (subst-char-in-string from to string))
 
 (defun mew-replace-white-space (string)
-  "Replace white characters to a space."
+  "Replace whitespace characters with a space."
   (while (string-match "[\n\t]+" string)
     (setq string (replace-match " " nil t string)))
   (while (string-match "  +" string)
@@ -364,7 +365,7 @@ rest of the line."
     string))
 
 (defun mew-replace-white-space2 (string)
-  "Replace white characters to under score."
+  "Replace whitespace characters with an underscore."
   (while (string-match "[\n\t\r ]+" string)
     (setq string (replace-match "_" nil t string)))
   string)
@@ -453,7 +454,7 @@ Words are separated by '/' and '-'."
 (defun mew-split-quoted (str sepchar &optional qopen qclose no-single)
   "Return a list of strings splitting STR with SEPCHAR.
 SEPCHARs in double-quoted strings are ignored.
-If QUOTEDCHAR is provided, SEPCHARs between QOPEN and QCLOSE are
+If QOPEN is provided, SEPCHARs between QOPEN and QCLOSE are
 also ignored."
   (let ((qlevel 0) (len (length str)) (start 0) (i 0) dblq sub ret c)
     (if (and qopen (not qclose)) (setq qclose qopen))
@@ -484,7 +485,7 @@ also ignored."
     (nreverse ret)))
 
 (defun mew-chop (str)
-  "Split off preceding and following white spaces."
+  "Strip leading and trailing whitespace."
   (let ((i 0) (j (length str)) c)
     (catch 'loop
       (while (< i j)
@@ -502,7 +503,7 @@ also ignored."
     (substring str i (1+ j))))
 
 (defun mew-quote-string (str qchar targets)
-  "If characters in STR is a member of TARGETS, QCHAR is prepended to them."
+  "If a character in STR is a member of TARGETS, QCHAR is prepended to it."
   (mew-chars-to-string
    (apply #'append
 	  (mapcar (lambda (c) (if (member c targets) (list qchar c) (list c)))
@@ -1217,7 +1218,7 @@ a device, but see the warning there."
     (string-bytes (mew-buffer-substring beg end))))
 
 (defun mew-count-lines (beg end)
-  "Return number of lines between BEG and END."
+  "Return the number of lines between BEG and END."
   (save-excursion
     (goto-char beg)
     (beginning-of-line)
@@ -1425,7 +1426,7 @@ PRO is killed if it is still alive by then."
 ;;
 
 (defun mew-get-my-address-regex-list ()
-  "This creates a list of regular expression used to tell
+  "This creates a list of regular expressions used to tell
 whether or not a given address is mine. The list is created
 from (mew-user), (mew-mail-address), and `mew-mail-address-list'."
   ;; The first one has no domain in it, on purpose: mail delivered
@@ -1471,7 +1472,7 @@ from (mew-user), (mew-mail-address), and `mew-mail-address-list'."
 
 (defun mew-lisp-save (filename lisp &optional nobackup unlimit)
   "Save LISP to FILENAME. LISP is truncated to mew-lisp-max-length
-by side-effect."
+as a side effect."
   (let* ((fullname (if (file-name-absolute-p filename)
 		       filename
 		     (expand-file-name filename mew-conf-path)))
@@ -1551,19 +1552,31 @@ by side-effect."
        (string-to-number (substring s (match-beginning 7) (match-end 7)))
      0))
 
-;; returns seconds
+;; Seconds east of UTC, or nil if missing or unknown.
 (defmacro mew-time-rfc-tmzn ()
-  '(if (match-beginning 9)
-       (let ((tmzn (substring s (match-beginning 9) (match-end 9)))
-	     int)
-	 (cond
-	  ((string-match "^[-+][0-9]+$" tmzn)
-	   (setq int (string-to-number tmzn))
-	   (+ (* (/ int 100) 3600) (* (% int 100) 60)))
-	  ((setq int (mew-time-tmzn-str-to-int tmzn))
-	   (* int 3600))
-	  (t 0)))
-     0))
+  '(when (match-beginning 9)
+     (let ((tmzn (substring s (match-beginning 9) (match-end 9))))
+       (cond
+	((string-match "^[-+][0-9]+$" tmzn)
+	 (let ((int (string-to-number tmzn)))
+	   (+ (* (/ int 100) 3600) (* (% int 100) 60))))
+	((mew-time-tmzn-str-to-int tmzn)
+	 (* (mew-time-tmzn-str-to-int tmzn) 3600))))))
+
+(defun mew-time-rfc-parse (s)
+  "Parse Date: S into (SEC MIN HOUR DAY MON YEAR ZONE), or nil.
+MON is 0 if unknown, and ZONE is nil if missing or unknown."
+  (when (string-match mew-time-rfc-regex s)
+    (let ((year (mew-time-rfc-year)))
+      (list (mew-time-rfc-sec) (mew-time-rfc-min) (mew-time-rfc-hour)
+	    (mew-time-rfc-day) (mew-time-mon-str-to-int (mew-time-rfc-mon))
+	    ;; RFC 5322 4.3: two digits under 50 are 20xx, and anything
+	    ;; else of two or three digits is 19xx.
+	    (cond
+	     ((< year 50) (+ year 2000))
+	     ((< year 1000) (+ year 1900))
+	     (t year))
+	    (mew-time-rfc-tmzn)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;
@@ -1579,28 +1592,31 @@ by side-effect."
 
 ;; "20000726121835"
 (defun mew-time-rfc-to-sortkey (s)
-  (if (string-match mew-time-rfc-regex s)
-      (let ((year (mew-time-rfc-year))
-	    (mon  (mew-time-mon-str-to-int (mew-time-rfc-mon)))
-	    (day  (mew-time-rfc-day))
-	    (hour (mew-time-rfc-hour))
-	    (min  (mew-time-rfc-min))
-	    (sec  (mew-time-rfc-sec))
-	    (tmzn (mew-time-rfc-tmzn)))
-	;; RFC 5322 4.3: two digits under 50 are 20xx, and anything else
-	;; of two or three digits is 19xx.
-	(cond
-	 ((< year 50)
-	  (setq year (+ year 2000)))
-	 ((< year 1000)
-	  (setq year (+ year 1900))))
-	(condition-case nil
-	    ;; This uses local zone which ensures correct behavior
-	    ;; for both sorting and path tracing.
-	    (mew-time-ctz-to-sortkey (encode-time (list sec min hour day mon year nil -1 tmzn)))
-	  (error
-	   ;; invalid data
-	   (mew-time-ctz-to-sortkey-invalid sec min hour day mon year))))))
+  (let ((tm (mew-time-rfc-parse s)))
+    (when tm
+      (condition-case nil
+	  ;; This uses local zone which ensures correct behavior
+	  ;; for both sorting and path tracing.
+	  (mew-time-ctz-to-sortkey
+	   (encode-time (append (butlast tm) (list nil -1 (or (nth 6 tm) 0)))))
+	(error
+	 ;; invalid data
+	 (apply #'mew-time-ctz-to-sortkey-invalid (butlast tm)))))))
+
+;; "26-Jul-2000 21:18:35 +0900", the date-time of IMAP APPEND.
+;; nil unless S is a valid date with a known zone, since a server
+;; may refuse a bad date-time and the message with it.
+(defun mew-time-rfc-to-imap (s)
+  (let ((tm (mew-time-rfc-parse s)))
+    (when (and tm (nth 6 tm) (<= (nth 5 tm) 9999))
+      (condition-case nil
+	  (let* ((zone (nth 6 tm))
+		 (time (encode-time (append (butlast tm) (list nil -1 zone)))))
+	    ;; Feb 31 and the like are normalized by encode-time.
+	    (when (equal (butlast (decode-time time zone) 3) (butlast tm))
+	      (let ((system-time-locale "C"))
+		(format-time-string "%d-%b-%Y %H:%M:%S %z" time zone))))
+	(error nil)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;

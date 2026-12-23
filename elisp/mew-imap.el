@@ -1042,15 +1042,20 @@
   (let* ((user (mew-imap-get-user pnm))
 	 (tag (mew-imap-passtag pnm))
          (auth-string (mew-xoauth2-auth-string user tag (mew-imap-get-case pnm))))
-    (if (mew-imap-get-sasl-ir pnm)
-	(progn
-	  (mew-imap-process-send-string pro pnm (format "AUTHENTICATE XOAUTH2 %s" auth-string))
-	  (mew-imap-set-status pnm "auth-xoauth2"))
-      ;; Without SASL-IR (RFC 4959), the token waits for a continuation.
-      ;; It is obtained first so that the server does not wait for the browser.
+    (cond
+     ((null auth-string)
+      (mew-imap-set-error pnm mew-xoauth2-no-token)
+      (mew-imap-set-status pnm "logout2")
+      (mew-imap-command-logout2 pro pnm))
+     ((mew-imap-get-sasl-ir pnm)
+      (mew-imap-process-send-string pro pnm (format "AUTHENTICATE XOAUTH2 %s" auth-string))
+      (mew-imap-set-status pnm "auth-xoauth2"))
+     ;; Without SASL-IR (RFC 4959), the token waits for a continuation.
+     ;; It is obtained first so that the server does not wait for the browser.
+     (t
       (mew-imap-set-xoauth2 pnm auth-string)
       (mew-imap-process-send-string pro pnm "AUTHENTICATE XOAUTH2")
-      (mew-imap-set-status pnm "xoauth2"))))
+      (mew-imap-set-status pnm "xoauth2")))))
 
 (defun mew-imap-command-token-xoauth2 (pro pnm)
   (let ((auth-string (mew-imap-get-xoauth2 pnm)))
@@ -1597,28 +1602,49 @@
 	   (mew-erase-buffer))))))
 
 (defun mew-imap-mark-clean (mark)
-  (let* ((regex (mew-mark-list-regex mew-imap-marks-to-clean)))
+  "Replace the marks of `mew-imap-marks-to-clean' with MARK.
+The mark history is left as it was, as in `mew-imap-mark-recover'."
+  (let* ((regex (mew-mark-list-regex mew-imap-marks-to-clean))
+	 (hist (mew-sinfo-get-mark-hist)))
     (save-excursion
       (goto-char (point-min))
       (while (re-search-forward regex nil t)
+	(mew-sinfo-set-mark-hist nil)
 	(mew-mark-put mark)
-	(forward-line)))))
+	(forward-line)))
+    (mew-sinfo-set-mark-hist hist)))
 
 ;; see also mew-summary-mark-recover
 (defun mew-imap-mark-recover (mdb)
+  "Put the marks of MDB, a list of (MSG MARK), on the summary lines.
+MDB comes from the FLAGS of the whole mailbox, so it can list far
+more messages than the summary has, for example after \"last:N\".
+Searching the buffer for each of them took hours for some 100,000
+messages, so each summary line is looked up in a hash table instead,
+in one pass over the buffer."
   (let ((opos (point))
 	(case-fold-search nil)
-	(msg nil) (mrk nil) omrk)
-    (goto-char (point-min))
+	(marks (make-hash-table :test 'equal :size (length mdb)))
+	(hist (mew-sinfo-get-mark-hist))
+	msg mrk omrk)
     (dolist (ent mdb)
-      (mew-set '(msg mrk) ent)
-      (when (re-search-forward (mew-regex-sumsyn-msg msg) nil t)
+      (unless (gethash (nth 0 ent) marks)
+	(puthash (nth 0 ent) (nth 1 ent) marks)))
+    (goto-char (point-min))
+    (while (re-search-forward mew-regex-sumsyn-short nil t)
+      (setq msg (mew-sumsyn-message-number))
+      (when (setq mrk (gethash msg marks))
+	(remhash msg marks)
 	(setq omrk (mew-summary-get-mark))
 	(unless (and omrk (or (char-equal omrk mew-mark-refile)
 			      (char-equal omrk mew-mark-delete)
 			      (char-equal omrk mew-mark-unlink)))
-	  (mew-mark-put mrk)) ;; hist will be reset
-	(forward-line)))
+	  ;; The caller resets the history, and adding to a long one
+	  ;; walks it each time.  Keep it empty while putting marks.
+	  (mew-sinfo-set-mark-hist nil)
+	  (mew-mark-put mrk)))
+      (forward-line))
+    (mew-sinfo-set-mark-hist hist)
     (goto-char opos)))
 
 (defun mew-imap-sentinel (process event)
@@ -1808,7 +1834,7 @@
 	  (mew-imap-retrieve case 'biff case:inbox passwd))))))
 
 (defun mew-imap-check ()
-  "See if messages are arrived by IMAP."
+  "See if messages have arrived by IMAP."
   (interactive)
   (let* ((case mew-case)
 	 (inbox (mew-proto-inbox-folder nil case))

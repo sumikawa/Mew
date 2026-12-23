@@ -26,7 +26,7 @@ elispdir = $(prefix)/share/emacs/site-lisp/mew
 OBJS =	mew-addrbook.elc	mew-attach.elc		mew-auth.elc	\
 	mew-blvs.elc		mew-bq.elc		mew-cache.elc	\
 	mew-complete.elc	mew-config.elc		mew-const.elc	\
-	mew-decode.elc		mew-demo.elc		mew-draft.elc	\
+	mew-decode.elc		mew-draft.elc	\
 	mew-edit.elc		mew-encode.elc		\
 	mew-env.elc		mew-env0.elc	\
 	mew-ext.elc		mew-fib.elc		mew-func.elc	\
@@ -49,12 +49,12 @@ OBJS =	mew-addrbook.elc	mew-attach.elc		mew-auth.elc	\
 	mew-vars.elc		mew-vars2.elc		mew-vars3.elc	\
 	mew-varsx.elc		mew-virtual.elc		\
 	mew-exec.elc	\
-	mew-darwin.elc		mew.elc
+	mew-darwin.elc		mew-win32.elc		mew.elc
 
 SRCS =	mew-addrbook.el	mew-attach.el	mew-auth.el	\
 	mew-blvs.el	mew-bq.el	mew-cache.el	\
 	mew-complete.el	mew-config.el	mew-const.el	\
-	mew-decode.el	mew-demo.el	mew-draft.el	\
+	mew-decode.el	mew-draft.el	\
 	mew-edit.el	mew-encode.el	\
 	mew-env.el	mew-env0.el	\
 	mew-ext.el	mew-fib.el	mew-func.el	\
@@ -77,9 +77,7 @@ SRCS =	mew-addrbook.el	mew-attach.el	mew-auth.el	\
 	mew-vars.el	mew-vars2.el	mew-vars3.el	\
 	mew-varsx.el	mew-virtual.el	\
 	mew-exec.el	\
-	mew-darwin.el	mew.el
-
-EXTRA_SRCS = mew-win32.el
+	mew-darwin.el	mew-win32.el	mew.el
 
 TEMPFILE  = temp.el
 TEMPFILE2 = temp2.el
@@ -128,7 +126,6 @@ install-elisp: $(OBJS)
 		$(MKDIR) $(DESTDIR)$(elispdir); \
 	fi
 	$(CP) $(SRCS) $(DESTDIR)$(elispdir)
-	$(CP) $(EXTRA_SRCS) $(DESTDIR)$(elispdir)
 	$(CP) $(OBJS) $(DESTDIR)$(elispdir)
 
 ################################################################
